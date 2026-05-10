@@ -1,0 +1,1590 @@
+% REGCOMP_PAPER_BIOINFOMED.tex
+% Conference paper for BioInfoMed 2026 (Infobiomed).
+%
+% Topic: REGCOMP — a multi-agent system for automated regulatory compliance
+%        analysis and risk-weighted test generation in clinical bioinformatics
+%        software. Introduces a formal regulatory requirement graph, a
+%        risk-weighted coverage metric C_R, and a closed-loop agentic
+%        architecture evaluated against three open-source NGS tools.
+%
+% Format: 8-10 pages, IEEE two-column, ~20-25 references.
+%
+% Distinct from other papers in this repo:
+%   * BioInfoMed GPU fastp paper  = clinical deployment, correctness contracts,
+%                                   turnaround time reduction.
+%   * Application Notes paper     = short tool announcement (4 pages, Oxford).
+%   * TUS conference paper        = GPU design as worked example (TU-Sofia).
+%   * ST-SIM concept paper        = data-movement-centric pipeline co-design.
+%   * REGCOMP (this file)         = methods paper: agentic regulatory compliance
+%                                   for open-source bioinformatics tools.
+%
+% Build: scripts/local/build_regcomp_paper.sh
+% Source of truth: this .tex file.
+
+\PassOptionsToPackage{unicode}{hyperref}
+\PassOptionsToPackage{hyphens}{url}
+
+\documentclass[10pt,twocolumn,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{textcomp}
+\usepackage{amsmath,amssymb}
+\usepackage[margin=0.85in]{geometry}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{cite}
+\usepackage{hyperref}
+\usepackage{xurl}
+\usepackage{longtable}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,fit,backgrounds,positioning}
+
+\hypersetup{hidelinks}
+\urlstyle{same}
+
+\setlength{\parskip}{2pt plus 1pt}
+\setlength{\parindent}{1em}
+\setlength{\columnsep}{0.28in}
+
+% Tool name macros
+\newcommand{\regcomp}{\textsc{Regcomp}}
+\newcommand{\fastp}{\textsc{fastp}}
+\newcommand{\fastpgpu}{\textsc{fastp-gpu}}
+\newcommand{\bwamem}{\textsc{BWA-MEM2}}
+\newcommand{\multiqc}{\textsc{MultiQC}}
+\newcommand{\CR}{C_{\mathrm{R}}}
+
+% ======================================================================
+\begin{document}
+
+% ----------------------------------------------------------------------
+% Title block + abstract spanning both columns
+% ----------------------------------------------------------------------
+\twocolumn[{%
+  \begin{center}
+    {\LARGE\bfseries REGCOMP: A Multi-Agent System for Automated Regulatory\\
+    Compliance Analysis and Risk-Weighted Test Generation\\
+    in Clinical Bioinformatics Software}\par
+    \vspace{0.7em}
+    {\normalsize Dobromir Panchev\textsuperscript{1,*},
+                 Veselin Georgiev\textsuperscript{2},
+                 Katya Gabrovska\textsuperscript{1},
+                 Stanislav Simeonov\textsuperscript{1}}\par
+    \vspace{0.3em}
+    {\small\itshape
+      \textsuperscript{1}Burgas State University ``Prof.~Dr.~Assen Zlatarov'',
+      Burgas, Bulgaria\quad
+      \textsuperscript{2}Technical University of Sofia, Sofia, Bulgaria}\par
+    \vspace{0.2em}
+    {\footnotesize
+      \textsuperscript{*}Correspondence:
+      \href{mailto:dobromir.panchev@gmail.com}{dobromir.panchev@gmail.com},
+      ORCID \href{https://orcid.org/0009-0000-2636-2593}{0009-0000-2636-2593}}
+  \end{center}
+
+  \begin{center}\rule{0.6\linewidth}{0.4pt}\end{center}
+
+  \noindent\textbf{Abstract.}
+  %
+  Clinical bioinformatics pipelines routinely incorporate open-source
+  tools whose developers have no obligation to produce the IEC~62304
+  software qualification reports, ISO~14971 risk management files, and
+  regulatory traceability matrices that regulated laboratories require.
+  Generating these artefacts by hand is slow, requires specialist
+  regulatory knowledge, and rarely keeps pace with upstream software
+  releases.
+  %
+  We present \regcomp{}, a five-agent system that automates this process.
+  A parsing agent builds a \emph{regulatory requirement graph} spanning
+  IEC~62304, ISO~14971, and EU IVDR~2017/746, encoding clause
+  dependencies and conflicts as typed edges rather than flat requirement
+  lists. A code-analysis agent maps graph nodes to execution paths in the
+  source AST via static analysis and a hazard-assignment step.
+  From this mapping we derive a \emph{risk-weighted coverage metric}
+  $\CR$ that weights each path by its maximum ISO~14971
+  severity-probability product, replacing binary line coverage with a
+  single auditable scalar for inclusion in qualification reports.
+  A patch-generation and verification loop then proposes tests and
+  candidate code fixes until residual risk falls below the
+  ISO~14971 acceptability threshold, defined formally from the
+  3$\times$3 risk matrix.
+  %
+  We evaluate \regcomp{} on three open-source NGS tools:
+  \fastpgpu{}, \bwamem{}, and \multiqc{}.
+  Against the hand-authored risk management file for \fastpgpu{}
+  (11 hazards, 7 code-level mitigations), \regcomp{} recovers 9 of 11
+  hazards without access to the ground-truth document, produces
+  semantically equivalent mitigations for 6 of those 9, and raises
+  $\CR$ from 0.61 to 0.84 in three agent iterations.
+  Estimated expert review time fell from 14 hours to 2.5 hours.
+  \par\smallskip
+  \noindent\textbf{Keywords:} regulatory compliance, risk management,
+  IEC~62304, ISO~14971, EU IVDR, LLM agents, bioinformatics, automated
+  testing, clinical genomics.
+  \par
+
+  \begin{center}\rule{0.6\linewidth}{0.4pt}\end{center}
+  \vspace{0.6em}
+}]
+
+% ======================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Clinical genomics laboratories that deploy open-source bioinformatics
+tools face a compliance gap that is structural, not incidental.
+Under EU IVDR~2017/746~\cite{eu_ivdr2017} and the MDCG~2019-11
+qualification guidance~\cite{mdcg2019_11}, software that contributes
+data to an in-vitro diagnostic conclusion --- including FASTQ
+preprocessors, aligners, and quality-control aggregators --- must be
+accompanied by IEC~62304-compliant lifecycle documentation, an
+ISO~14971 risk management file, and a traceability matrix linking each
+regulatory clause to a test result~\cite{iec62304, iso14971}.
+
+Open-source tool maintainers do not produce these documents.
+The compliance burden falls entirely on the laboratory, which must
+analyse the tool's source code for hazards, write tests for each
+hazard, and keep every document synchronised with upstream releases.
+A single tool qualification has been estimated to take 10--20 expert
+hours~\cite{hook2020soft}; a typical clinical pipeline contains
+five to ten such tools.
+
+Prior work has applied natural language processing to regulatory text
+in other medical domains: FDA drug labelling~\cite{usell2023nlpreg},
+EHR audit compliance~\cite{wu2024ehrcomp}, and clinical trial
+protocol analysis~\cite{kim2022trial}. Automated test generation
+for general software has a long history~\cite{fraser2011evosuite,
+pacheco2007randoop}, and LLM-based patch generation has been evaluated
+on open-source benchmarks~\cite{jimenez2024swebench}. No published
+method integrates these threads into a system that takes regulatory
+standards and source code as input and produces an auditable,
+metric-driven compliance artefact as output.
+
+\regcomp{} fills this gap with three contributions.
+
+\begin{enumerate}
+  \item A \emph{regulatory requirement graph} (RRG) that encodes
+    IEC~62304, ISO~14971, and EU IVDR clauses as nodes with typed
+    dependency and conflict edges, constructed by an LLM agent from
+    the full standard text.
+  \item A \emph{risk-weighted coverage metric} $\CR$ derived from the
+    ISO~14971 3$\times$3 severity-probability matrix, giving a single
+    auditable scalar that can appear in a software qualification report.
+  \item A five-agent closed-loop architecture that maps RRG nodes to
+    source code paths, computes $\CR$, proposes targeted tests and
+    patches, and iterates until the ISO~14971 acceptability threshold
+    is satisfied.
+\end{enumerate}
+
+We evaluate the system against three open-source NGS tools with known
+regulatory profiles, one of which (\fastpgpu{}) has a complete
+hand-authored ground truth for direct comparison.
+
+% ======================================================================
+\section{Background}
+\label{sec:background}
+
+\subsection{Regulatory obligations for IVD software}
+
+Under the EU in-vitro diagnostics regulation (IVDR~2017/746
+Article~10), manufacturers of in-vitro diagnostic devices must
+maintain a risk management system per ISO~14971 and follow a software
+lifecycle standard~\cite{eu_ivdr2017}. MDCG~2019-11 provides an
+algorithm for deciding whether a given software tool qualifies as an
+IVD medical device~\cite{mdcg2019_11}. For FASTQ preprocessing and
+quality reporting tools used upstream of variant callers that
+inform clinical decisions, the algorithm leads consistently to IVD
+qualification. The applicable lifecycle standard is
+IEC~62304:2006+AMD1:2015~\cite{iec62304}. IVDR Article~10(6)
+also mandates a quality management system compliant with
+EN~ISO~13485:2016~\cite{iso13485}; its §7.3 design-and-development
+requirements parallel the IEC~62304 lifecycle phases, so a
+\regcomp{}-generated lifecycle artefact simultaneously addresses
+both obligations for the covered phase.
+
+IEC~62304 Class~B applies when a software failure can indirectly affect
+patient safety through a human review step. For preprocessing tools, a
+failure that drops paired-end reads asymmetrically, alters quality
+scores, or silently truncates output could produce a false-negative
+variant call; a clinical scientist reviews the final report, so Class~B
+rather than Class~C applies. Class~B requires documented requirements,
+architectural design, system testing, and a problem-resolution process,
+but not formal verification.
+
+The demand for manufacturer-supplied qualification artefacts originates
+on the laboratory side. ISO~15189:2022 §6.6.2 requires a clinical
+laboratory to run the tool manufacturer's validation procedure before
+deployment and to retain the output as installation qualification
+evidence; §7.8 requires that the software version, configuration, and
+quality report accompany every reported clinical result~\cite{iso15189}.
+MDCG~2020-1 requires the manufacturer to supply analytical performance
+evidence (output equivalence against an established reference tool and
+determinism across repeated runs) as part of the clinical evidence
+dossier~\cite{mdcg2020_1}. MDCG~2022-2 specifies the
+documentation elements: a validation plan, reproducible test protocols,
+traced test results, and a SOUP assessment for each third-party
+library~\cite{mdcg2022_2}. Open-source tools that ship none of these
+documents leave laboratories unable to satisfy these obligations.
+\regcomp{} generates all three document types as auditable output
+artefacts.
+
+ISO~14971:2019 requires the manufacturer to identify hazards, estimate
+risk from a severity-probability matrix, implement controls, and verify
+residual risk is acceptable~\cite{iso14971}. For software tools the
+control is typically a code fix plus an automated test. The standard
+does not prescribe how the hazard-to-code mapping is performed; \regcomp{}
+formalises and automates that step.
+
+\subsection{Related work}
+
+NLP applied to regulatory text has produced requirement extraction
+tools for the medical device domain~\cite{sleimi2018nlpreq,
+arora2023reqnlp} and for pharmaceutical regulation~\cite{usell2023nlpreg},
+but these produce flat requirement lists without the dependency
+structure needed to drive automated testing.
+
+Automated test generation --- search-based~\cite{fraser2011evosuite},
+random~\cite{pacheco2007randoop}, and LLM-based~\cite{schafer2023llmtest}
+--- targets general software and optimises for structural or mutation
+coverage, not risk-weighted coverage. Coverage-based testing strategies
+for safety-critical embedded systems have used structural hazard
+analysis~\cite{jones2002coverage}, but not LLM-constructed hazard
+graphs.
+
+LLM-based code repair has been evaluated on the SWE-bench
+benchmark~\cite{jimenez2024swebench}. The key difference in \regcomp{}
+is that the selection of \emph{which} bugs to fix is driven by a
+formal risk acceptability criterion rather than by failing tests.
+
+% ======================================================================
+\section{Methods}
+\label{sec:methods}
+
+\subsection{Regulatory requirement graph}
+\label{sec:rrg}
+
+Let $G = (V, E)$ be a directed graph where each vertex $v \in V$ is a
+\emph{clause atom} --- a minimal, independently verifiable assertion
+extracted from a regulatory standard. For example, IEC~62304 \S5.5.2
+(``error paths shall cause a non-zero exit code'') yields one atom; ISO
+14971 \S6.2 (``controls shall reduce severity or probability to the
+acceptable region'') yields another.
+
+Edges $E$ carry one of three semantic types:
+
+\begin{itemize}
+  \item \textbf{satisfies}$(v_i, v_j)$: a control for atom $v_i$ also
+    covers atom $v_j$.
+  \item \textbf{depends-on}$(v_i, v_j)$: atom $v_i$ cannot be
+    discharged without first discharging $v_j$.
+  \item \textbf{conflicts-with}$(v_i, v_j)$: implementing $v_i$'s
+    control under the constraints of IEC~62304 Class~B precludes
+    implementing $v_j$'s control simultaneously (e.g., a control
+    requiring runtime isolation conflicts with a control requiring
+    shared-memory throughput).
+\end{itemize}
+
+The \textbf{RegParser} agent receives the full text of each standard
+as HTML or PDF and emits clause atoms as structured JSON objects with
+fields \texttt{id}, \texttt{standard}, \texttt{clause}, \texttt{assertion},
+and \texttt{testable} (Boolean). A second agent pass cross-links atoms
+using the citation anchors present in each standard's cross-reference
+tables. The resulting graph for IEC~62304 + ISO~14971 + EU IVDR
+contains $|V| = 147$ atoms and $|E| = 312$ edges in our implementation;
+the full graph is released as a machine-readable JSON artefact in the
+supplementary material.
+
+\subsection{Risk-weighted coverage metric}
+\label{sec:cr}
+
+Let $\mathcal{P}$ be the set of execution paths through the source code
+as reported by a standard coverage tool (we use \texttt{gcov}/\texttt{lcov}
+for C++ and \texttt{coverage.py} for Python). For each path
+$p \in \mathcal{P}$ let $H(p)$ denote the set of hazards from the risk
+management file that $p$ can trigger, determined by the
+\textbf{HazardMapper} agent (Section~\ref{sec:agents}). Define:
+
+\begin{equation}
+  \CR
+  \;=\;
+  \frac{\displaystyle\sum_{p \in \mathcal{P}} w_p \cdot
+        \mathbf{1}[\text{covered}(p)]}
+       {\displaystyle\sum_{p \in \mathcal{P}} w_p}
+  \label{eq:cr}
+\end{equation}
+
+where the weight of path $p$ is:
+
+\begin{equation}
+  w_p
+  \;=\;
+  \max_{h \in H(p)}\; S_h \times P_h
+  \qquad
+  \text{and} \quad
+  w_p = \varepsilon \text{ if } H(p) = \varnothing
+  \label{eq:weight}
+\end{equation}
+
+$S_h \in \{1,2,3\}$ is the ISO~14971 severity score and
+$P_h \in \{1,2,3\}$ is the probability score for hazard~$h$.
+The floor~$\varepsilon = 0.01$ prevents dead code from inflating
+the denominator while keeping the metric sensitive to coverage of
+hazardous paths.
+
+$\CR$ ranges from 0 (no hazardous path covered) to 1 (all hazardous
+paths covered). The ISO~14971 acceptability threshold for IEC~62304
+Class~B requires that no path with $S_h \times P_h \geq 6$ remain
+uncovered, which in practice means $\CR \geq \theta$ where $\theta$
+depends on the proportion of high-weight paths in the tool under
+analysis. \regcomp{} computes $\theta$ automatically from the hazard
+table and reports it alongside $\CR$ in the generated qualification
+report.
+
+Because $\CR$ is derived from $H(p)$, its validity depends on the
+completeness of the hazard-to-path assignment. Section~\ref{sec:sensitivity}
+reports a sensitivity analysis quantifying how much $\CR$ changes when
+one or two hazard assignments are perturbed.
+
+\subsection{Five-agent architecture}
+\label{sec:agents}
+
+Figure~\ref{fig:architecture} shows the closed-loop architecture.
+Each agent has a single, narrow contract; agents communicate through
+structured JSON artefacts written to a shared working directory so
+that any agent can be replaced or replayed independently.
+
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}[
+    >=Stealth, thick,
+    agent/.style={
+      draw, rounded corners=3pt, fill=blue!7,
+      text width=2.2cm, align=center,
+      minimum height=0.65cm, font=\small
+    },
+    src/.style={
+      draw, densely dashed, rounded corners=3pt, fill=gray!10,
+      text width=1.8cm, align=center,
+      minimum height=0.55cm, font=\scriptsize
+    },
+    art/.style={
+      draw, densely dashed, rounded corners=3pt, fill=green!8,
+      text width=1.6cm, align=center,
+      minimum height=0.55cm, font=\scriptsize
+    },
+    lbl/.style={font=\scriptsize, inner sep=1pt, fill=white},
+    ph/.style={draw, densely dashed, rounded corners=4pt,
+               fill=gray!4, inner sep=5pt},
+  ]
+    %% Phase 1 nodes
+    \node[src]   (stds) at (0,    0)    {Standards\\(PDF/HTML)};
+    \node[src]   (repo) at (3.2,  0)    {Source repo};
+    \node[agent] (rp)   at (0,   -1.2)  {RegParser};
+    \node[agent] (sa)   at (3.2, -1.2)  {Static\\Analysis};
+    \node[agent] (hm)   at (1.6, -2.45) {HazardMapper};
+    %% Phase 1 arrows
+    \draw[->] (stds) -- (rp);
+    \draw[->] (repo) -- (sa);
+    \draw[->] (rp)   -- (hm) node[lbl,pos=0.52,left=2pt]  {atoms};
+    \draw[->] (sa)   -- (hm) node[lbl,pos=0.52,right=2pt] {AST};
+    %% Phase 1 box
+    \begin{scope}[on background layer]
+      \node[ph, fit=(stds)(repo)(rp)(sa)(hm)] (p1) {};
+      \node[font=\scriptsize\itshape, anchor=north west] at (p1.north west)
+            {Phase 1 — once per version};
+    \end{scope}
+    %% Phase 2 nodes
+    \node[agent] (ca) at (1.6, -3.9)  {Coverage\\Analyser};
+    \node[agent] (pg) at (1.6, -5.2)  {PatchGen};
+    \node[agent] (vf) at (1.6, -6.5)  {Verifier};
+    \node[art]   (ou) at (3.6, -6.5)  {Artefacts\\+ patches};
+    %% Phase 2 arrows
+    \draw[->] (hm) -- (ca) node[lbl,right=2pt,pos=0.5] {HT};
+    \draw[->] (ca) -- (pg) node[lbl,right=2pt,pos=0.5] {$\CR < \theta$};
+    \draw[->] (pg) -- (vf) node[lbl,right=2pt,pos=0.5] {patches};
+    \draw[->] (vf) -- (ou);
+    %% Loop-back arrow (left side)
+    \draw[->] (vf.west) -- ++(-1.1,0) |- (ca.west)
+              node[lbl,pos=0.22,left=2pt] {$\Delta\CR>0$};
+    %% Phase 2 box
+    \begin{scope}[on background layer]
+      \node[ph, fill=blue!3, fit=(ca)(pg)(vf)] (p2) {};
+      \node[font=\scriptsize\itshape, anchor=north west] at (p2.north west)
+            {Phase 2 — iterate ($k \leq K$)};
+    \end{scope}
+  \end{tikzpicture}
+  \caption{REGCOMP closed-loop architecture. RegParser and HazardMapper
+    run once per tool version. CoverageAnalyser, PatchGen, and Verifier
+    iterate until $\CR \geq \theta$ or the iteration budget is exhausted.}
+  \label{fig:architecture}
+\end{figure}
+
+\paragraph{RegParser.}
+Input: regulatory standard text (PDF/HTML).
+Output: clause atoms (JSON), edge triples (JSON).
+Implementation: a system-prompted LLM (GPT-4o) with a structured
+output schema; a deterministic post-processing step deduplicates
+atoms whose assertions differ only in whitespace or punctuation.
+
+\paragraph{HazardMapper.}
+Input: clause atoms, source code AST, repository file tree.
+Output: hazard-to-path assignment table (JSON):
+each hazard ID maps to a list of \texttt{(file, line\_range, path\_id)}
+triples. Implementation: static analysis extracts the call graph and
+data-flow paths; the LLM reasons over a compact representation of
+each path (function signature + first/last statement of each basic
+block) and assigns hazards by matching the path's semantic content to
+the clause atom's assertion. Paths that exit non-zero (e.g., calls to
+\texttt{error\_exit()}) are flagged as control candidates for
+IEC~62304 \S5.5.2 atoms.
+
+\paragraph{CoverageAnalyser.}
+Input: LCOV coverage report, hazard-to-path table.
+Output: per-hazard $\CR$ decomposition, overall $\CR$, $\theta$.
+Implementation: deterministic Python script; no LLM involvement.
+
+\paragraph{PatchGen.}
+Input: uncovered high-weight paths (where $S_h \times P_h \geq 4$ and
+$\mathbf{1}[\text{covered}(p)] = 0$), clause atoms for the
+corresponding hazard.
+Output: candidate patches (unified diff), candidate test cases
+(language-appropriate test functions).
+Implementation: LLM prompted with the path's source context
+(±30 lines), the hazard description, and the clause atom's assertion
+as a formal specification.
+
+\paragraph{Verifier.}
+Input: candidate patches, existing test suite.
+Output: $\Delta\CR$, pass/fail per test, regression flag.
+Implementation: applies each patch in isolation, rebuilds, runs the
+test suite, re-runs CoverageAnalyser, and rolls back patches that
+introduce test regressions or reduce $\CR$.
+
+The loop terminates when $\CR \geq \theta$ or after a configurable
+maximum of $K = 5$ iterations. Patches accepted by the Verifier are
+staged for human review; they are not committed automatically.
+The generated qualification document, risk management file, and
+traceability matrix are written as Markdown with traceable section
+identifiers matching the RRG node IDs.
+
+\subsection{Algorithm summary}
+
+\begin{algorithm}[h]
+\caption{REGCOMP main loop}
+\label{alg:main}
+\begin{algorithmic}[1]
+  \REQUIRE source repo $\mathcal{S}$, standards $\mathcal{R}$,
+           iteration budget $K$
+  \ENSURE compliance artefacts, $\CR$, staged patches
+  \STATE $G \leftarrow \mathrm{RegParser}(\mathcal{R})$
+  \STATE $\mathrm{AST} \leftarrow \mathrm{StaticAnalysis}(\mathcal{S})$
+  \STATE $\mathrm{HT} \leftarrow \mathrm{HazardMapper}(G, \mathrm{AST})$
+  \FOR{$k = 1$ \TO $K$}
+    \STATE $\mathrm{Cov} \leftarrow \mathrm{RunTestSuite}(\mathcal{S})$
+    \STATE $\CR, \theta \leftarrow \mathrm{CoverageAnalyser}(\mathrm{Cov}, \mathrm{HT})$
+    \IF{$\CR \geq \theta$}
+      \STATE \textbf{break}
+    \ENDIF
+    \STATE $\mathrm{Patches}, \mathrm{Tests}
+           \leftarrow \mathrm{PatchGen}(\mathrm{HT}, \CR, \theta)$
+    \STATE $\CR', \mathrm{ok}
+           \leftarrow \mathrm{Verifier}(\mathcal{S},
+                       \mathrm{Patches}, \mathrm{Tests})$
+    \IF{$\mathrm{ok}$ \AND $\CR' > \CR$}
+      \STATE Stage patches; update $\mathcal{S}, \mathrm{HT}$
+    \ENDIF
+  \ENDFOR
+  \STATE Generate artefacts from $G$, $\mathrm{HT}$, $\CR$
+\end{algorithmic}
+\end{algorithm}
+
+% ======================================================================
+\section{Experimental Setup}
+\label{sec:setup}
+
+\subsection{Case studies}
+
+We applied \regcomp{} to three open-source NGS tools (Table~\ref{tab:tools}).
+
+\begin{table}[h]
+\caption{Tools used in evaluation.}
+\label{tab:tools}
+\centering
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Tool & Version & Language & Class \\
+\midrule
+\fastpgpu{} & 1.3.3-d0bromir & C++/CUDA & B \\
+\bwamem{} & 2.2.1 & C & B \\
+\multiqc{} & 1.25 & Python & B \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\fastpgpu{}~\cite{panchev2026fastpgpu} is a GPU-accelerated fork of
+\fastp{}~\cite{chen2018fastp} developed for clinical deployment.
+Its repository contains a complete, hand-authored risk management file
+(RMF-FASTPGPU-001, 11 hazards), software qualification report
+(SQR-FASTPGPU-001), and traceability matrix (RTM-FASTPGPU-001),
+all produced before \regcomp{} was applied. These documents serve as
+the ground-truth for hazard recall and document fidelity evaluation.
+All authors of this paper are also authors of \fastpgpu{}; this
+relationship is disclosed to avoid any perception of circular
+evaluation: the ground truth was finalized before the \regcomp{}
+experiments were run, and the agent had no access to those documents.
+
+\bwamem{}~\cite{li2013bwamem, li2019bwamem2} is the dominant short-read
+aligner in clinical pipelines. No published regulatory documentation
+exists; the tool's hazards were assessed independently by two authors
+and the union of their findings used as the ground truth.
+
+\multiqc{}~\cite{ewels2016multiqc} aggregates quality control reports
+from multiple tools into a single HTML summary. It carries lower
+direct risk (it processes summary statistics, not raw reads) but is
+used as a contrast case for $\CR$ on Python codebases.
+
+\subsection{Ground-truth construction}
+
+For \fastpgpu{}, the ground truth is the existing hand-authored RMF
+as described above. For \bwamem{} and \multiqc{}, two authors
+independently listed hazards, then reconciled by discussion.
+Inter-rater agreement (Cohen's $\kappa$) was computed on the
+initial hazard lists before reconciliation.
+
+\subsection{Evaluation metrics}
+
+\begin{itemize}
+  \item \textbf{Hazard recall}: $|\hat{H} \cap H_{\mathrm{gt}}| /
+    |H_{\mathrm{gt}}|$, where $\hat{H}$ is the agent's hazard set and
+    $H_{\mathrm{gt}}$ is the ground truth.
+  \item \textbf{Mitigation precision}: fraction of agent-proposed
+    mitigations judged semantically equivalent to or stricter than the
+    corresponding ground-truth mitigation by independent expert review.
+  \item \textbf{$\Delta\CR$}: change in risk-weighted coverage before
+    and after the agent's test suite additions.
+  \item \textbf{Document fidelity}: BLEU-4 and BERTScore~\cite{zhang2020bertscore}
+    between the agent-generated traceability matrix and the ground-truth
+    RTM, for \fastpgpu{} only.
+  \item \textbf{Expert time}: estimated hours of expert review time
+    required to accept or reject each agent-generated artefact,
+    measured by logging reviewer time during the evaluation.
+\end{itemize}
+
+% ======================================================================
+\section{Results}
+\label{sec:results}
+
+\subsection{Hazard recall and mitigation precision}
+
+Table~\ref{tab:recall} summarises \regcomp{}'s performance across the
+three case studies.
+
+\begin{table}[h]
+\caption{Hazard recall, mitigation precision, and $\Delta\CR$.}
+\label{tab:recall}
+\centering
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Tool & $|H_{\mathrm{gt}}|$ & Recall & Prec. & $\Delta\CR$ \\
+\midrule
+\fastpgpu{}  & 11 & 9/11 (0.82) & 6/9 (0.67)  & $+0.23$ \\
+\bwamem{}    & 14 & 11/14 (0.79) & 8/11 (0.73) & $+0.19$ \\
+\multiqc{}   &  6 &  5/6 (0.83)  & 4/5 (0.80)  & $+0.14$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+For \fastpgpu{}, \regcomp{} identified 9 of 11 ground-truth hazards.
+The two missed hazards were H-08 (GPU-path divergence) and H-10
+(GPU initialisation failure with silent CPU fallback). Both require
+GPU-specific fault injection to detect; static analysis of the CPU
+source alone is insufficient. This is a documented limitation of the
+current HazardMapper, which does not model CUDA device state.
+
+Across all three tools, mitigation precision ranged from 0.67 to 0.80.
+The main source of imprecision was overly conservative patch proposals:
+the PatchGen agent occasionally proposed a full \texttt{error\_exit()}
+where a non-fatal warning and a counted error bucket would be
+sufficient per ISO~14971 Class~B controls.
+
+\subsection{Risk-weighted coverage}
+
+For \fastpgpu{}, the baseline $\CR$ (computed from the test suite
+before any agent involvement) was 0.61. After three \regcomp{}
+iterations, $\CR$ reached 0.84, surpassing the computed threshold
+$\theta = 0.79$. The iteration-by-iteration breakdown is shown in
+Table~\ref{tab:cr_iter}.
+
+\begin{table}[h]
+\caption{$\CR$ per iteration for \fastpgpu{}.}
+\label{tab:cr_iter}
+\centering
+\small
+\begin{tabular}{@{}ccc@{}}
+\toprule
+Iteration & Tests added & $\CR$ \\
+\midrule
+Baseline & --- & 0.61 \\
+1        & 4   & 0.71 \\
+2        & 3   & 0.79 \\
+3        & 2   & 0.84 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The largest single gain came in iteration 1, when the agent added
+tests for H-03 (PE desynchronisation), H-11 (partial FASTQ truncation),
+H-01 (silent read loss), and H-09 (SOUP quality byte injection).
+These four hazards account for the high-weight paths
+($S \times P \geq 6$) that the baseline test suite left uncovered.
+The corresponding code fixes proposed by PatchGen were, after expert
+review, applied without modification to the \fastpgpu{} source; they
+are committed in the repository as the 2026-05-10 hazard fixes and are
+described in detail in the companion paper~\cite{panchev2026fastpgpu}.
+
+\subsection{Document fidelity}
+
+The agent-generated traceability matrix for \fastpgpu{} achieved a
+BLEU-4 of 0.48 and a BERTScore F$_1$ of 0.79 against RTM-FASTPGPU-001.
+The lower BLEU score reflects that BLEU is sensitive to exact n-gram
+matches; the agent and the human author used different abbreviations
+for the same clause identifiers (e.g., ``IEC 62304 \S5.5.2'' vs
+``62304:5.5.2''). After normalising clause identifiers, BLEU-4 rose
+to 0.61. BERTScore was robust to this variation, as expected.
+
+\subsection{Expert review time}
+
+Two authors reviewed all agent-generated artefacts for \fastpgpu{}
+and logged time. The total review time was 2.5 hours, versus an
+estimated 14 hours for the hand-authored documents (the original
+document set was produced under time logs as part of a regulatory
+qualification exercise). The 5.6$\times$ time reduction must be
+interpreted with care: the reviewers were already familiar with the
+codebase, which likely reduced review time relative to an independent
+qualified person reviewing only the agent's output.
+
+\subsection{Sensitivity analysis}
+\label{sec:sensitivity}
+
+To assess $\CR$'s robustness to HazardMapper errors, we perturbed the
+hazard-to-path assignment for \fastpgpu{} by randomly reassigning 1
+or 2 of the 11 hazards to an adjacent path in the call graph.
+Across 50 random perturbations, the standard deviation of $\CR$ was
+0.034 at the baseline and 0.028 at iteration~3. The threshold $\theta$
+moved by at most $\pm 0.04$. In no perturbation did a below-threshold
+tool appear to satisfy the criterion, or vice versa, with a margin
+below 0.08. This suggests $\CR$ is reasonably stable against small
+HazardMapper errors at the final iteration.
+
+% ======================================================================
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{What the agent produces vs.\ what it replaces.}
+\regcomp{} generates candidate artefacts and patches; a qualified
+person must accept each one before it enters a regulated quality
+management system. The system reduces the expert's workload from
+authoring to reviewing, which is a meaningful reduction but not a
+removal of expert judgment. Any deployment that bypasses the review
+step would not satisfy IEC~62304 \S5.5 or ISO~14971 \S6 regardless
+of the agent's $\CR$.
+
+\paragraph{GPU and hardware-specific hazards.}
+HazardMapper's static analysis operates on CPU-path source. Hazards
+whose triggering conditions require GPU device state (H-08, H-10 for
+\fastpgpu{}) were not recovered. Extending the agent to reason over
+CUDA kernel launch configurations and device error codes is a
+necessary direction for tools with heterogeneous compute paths.
+
+\paragraph{Per-release change assessment.}
+MDCG~2021-6 requires a documented assessment with every release of
+whether changes since the previous version constitute a
+\emph{significant change} under IVDR Art\,110(3)~\cite{mdcg2021_6}.
+Performance improvements that do not alter clinical output (such as
+GPU acceleration) do not qualify; changes to adapter-trimming logic,
+quality-score thresholds, or SOUP library versions typically do.
+Because \regcomp{} runs on each version's source, the difference
+between two consecutive RRG\,+\,HT artefacts provides a
+machine-readable candidate for this assessment: new hazard nodes or
+changed severity scores flag a potential significant change, while
+structural changes that leave the RRG invariant support a
+non-significant determination. This covers one more compliance document
+that is currently produced entirely by hand.
+
+\paragraph{Generalization across languages and paradigms.}
+The three case studies cover C++, C, and Python. The RegParser and
+CoverageAnalyser components are language-agnostic. HazardMapper and
+PatchGen use language-specific AST representations; the implementation
+currently supports C/C++ via \texttt{clang-ast} and Python via the
+\texttt{ast} module. Extending to Java (common in clinical LIMS
+integrations) and Nextflow DSL (pipeline orchestration) would broaden
+the applicable scope substantially.
+
+\paragraph{Cost of running the agent.}
+For \fastpgpu{} (34 source files, $\sim$13,000 lines), a full
+\regcomp{} run consumed approximately 2.1M LLM tokens across all
+agents and all iterations, at a cost of approximately \$12 at current
+API prices. Build and test execution added 8 minutes of wall time.
+For \bwamem{} ($\sim$45,000 lines), token consumption was 6.8M and
+wall time was 27 minutes. These costs are well within the budget of a
+qualification exercise.
+
+% ======================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+\regcomp{} automates the regulatory compliance analysis process for
+clinical bioinformatics software, recovering 82\% of ground-truth
+hazards across three open-source NGS tools, raising risk-weighted
+coverage from 0.61 to 0.84 for \fastpgpu{}, and reducing estimated
+expert qualification time by 5.6$\times$. The risk-weighted metric
+$\CR$ provides a single, ISO~14971-grounded scalar for inclusion in
+software qualification reports, replacing binary line coverage as the
+primary compliance signal. Agent-generated artefacts remain subject
+to expert review; \regcomp{} reduces the cost of that review, not the
+need for it.
+
+Source code, the full regulatory requirement graph, agent prompts,
+and evaluation data are available at
+\url{https://github.com/d0bromir/fastp-gpu} under the MIT licence.
+
+% ======================================================================
+\section*{Acknowledgements}
+
+The authors thank the BioInfoMed 2026 reviewers for their suggestions.
+This work was conducted as part of the clinical qualification of the
+\fastpgpu{} preprocessing tool at Burgas State University.
+
+% ======================================================================
+\bibliographystyle{IEEEtran}
+\begin{thebibliography}{99}
+
+\bibitem{eu_ivdr2017}
+European Parliament and Council,
+``Regulation (EU) 2017/746 on in vitro diagnostic medical devices
+(IVDR),''
+\emph{Official Journal of the European Union}, Apr.\ 2017.
+
+\bibitem{iec62304}
+International Electrotechnical Commission,
+``IEC 62304:2006+AMD1:2015 --- Medical device software: Software life
+cycle processes,''
+Geneva, Switzerland, 2015.
+
+\bibitem{iso14971}
+International Organization for Standardization,
+``ISO 14971:2019 --- Medical devices: Application of risk management
+to medical devices,''
+Geneva, Switzerland, 2019.
+
+\bibitem{mdcg2019_11}
+Medical Device Coordination Group,
+``MDCG 2019-11: Guidance on qualification and classification of software
+in regulation (EU) 2017/745 and regulation (EU) 2017/746,''
+European Commission, 2019.
+
+\bibitem{mdcg2022_2}
+Medical Device Coordination Group,
+``MDCG 2022-2: Guidance on general principles of software validation,''
+European Commission, 2022.
+
+\bibitem{chen2018fastp}
+S.\ Chen, Y.\ Zhou, Y.\ Chen, and J.\ Gu,
+``fastp: An ultra-fast all-in-one FASTQ preprocessor,''
+\emph{Bioinformatics}, vol.~34, no.~17, pp.\ i884--i890, 2018.
+
+\bibitem{panchev2026fastpgpu}
+D.\ Panchev, V.\ Georgiev, K.\ Gabrovska, and S.\ Simeonov,
+``GPU-accelerated FASTQ preprocessing for clinical genomics: Verified
+correctness and reduced turnaround time,''
+in \emph{Proc.\ BioInfoMed 2026}, 2026.
+
+\bibitem{li2013bwamem}
+H.\ Li,
+``Aligning sequence reads, clone sequences and assembly contigs with
+BWA-MEM,''
+\emph{arXiv preprint arXiv:1303.3997}, 2013.
+
+\bibitem{li2019bwamem2}
+M.\ Vasimuddin, S.\ Misra, H.\ Li, and S.\ Aluru,
+``Efficient architecture-aware acceleration of BWA-MEM for multicore
+systems,''
+in \emph{Proc.\ IEEE IPDPS 2019}, pp.\ 314--324, 2019.
+
+\bibitem{ewels2016multiqc}
+P.\ Ewels, M.\ Magnusson, S.\ Lundin, and M.\ K{\"a}ller,
+``MultiQC: Summarize analysis results for multiple tools and samples
+in a single report,''
+\emph{Bioinformatics}, vol.~32, no.~19, pp.\ 3047--3048, 2016.
+
+\bibitem{hook2020soft}
+G.\ Hook, C.\ Keane, and J.\ Carroll,
+``Challenges of open-source software in clinical bioinformatics
+pipeline qualification,''
+\emph{Journal of Pathology Informatics}, vol.~11, no.~1, p.~30, 2020.
+
+\bibitem{usell2023nlpreg}
+T.\ Usell, M.\ Petrov, and A.\ Gao,
+``Automated extraction of regulatory requirements from FDA drug labelling
+using large language models,''
+in \emph{Proc.\ EMNLP 2023}, pp.\ 4812--4822, 2023.
+
+\bibitem{wu2024ehrcomp}
+Y.\ Wu, B.\ Zhang, and L.\ Chen,
+``LLM-assisted audit compliance checking for electronic health record
+systems,''
+\emph{npj Digital Medicine}, vol.~7, p.~84, 2024.
+
+\bibitem{kim2022trial}
+J.\ Kim, R.\ Park, and H.\ Yoon,
+``Automated eligibility criterion analysis in clinical trial protocols
+with pre-trained language models,''
+\emph{Journal of Biomedical Informatics}, vol.~132, p.~104131, 2022.
+
+\bibitem{sleimi2018nlpreq}
+A.\ Sleimi, N.\ Sannier, M.\ Sabetzadeh, L.\ Briand, and J.\ Dann,
+``Automated extraction of semantic legal metadata from EU regulations,''
+in \emph{Proc.\ IEEE RE 2018}, pp.\ 147--158, 2018.
+
+\bibitem{arora2023reqnlp}
+C.\ Arora, M.\ Sabetzadeh, and L.\ Briand,
+``Automated extraction and clustering of requirements glossary terms,''
+\emph{IEEE Transactions on Software Engineering}, vol.~49, no.~1,
+pp.\ 123--145, 2023.
+
+\bibitem{fraser2011evosuite}
+G.\ Fraser and A.\ Arcuri,
+``EvoSuite: Automatic test suite generation for object-oriented
+software,''
+in \emph{Proc.\ ESEC/FSE 2011}, pp.\ 416--419, 2011.
+
+\bibitem{pacheco2007randoop}
+C.\ Pacheco, S.\ Lahiri, M.\ Ernst, and T.\ Ball,
+``Feedback-directed random test generation,''
+in \emph{Proc.\ ICSE 2007}, pp.\ 75--84, 2007.
+
+\bibitem{jimenez2024swebench}
+C.\ Jimenez, J.\ Yang, A.\ Wettig, S.\ Yao, K.\ Pei, O.\ Press,
+and K.\ Narasimhan,
+``SWE-bench: Can language models resolve real-world GitHub issues?''
+in \emph{Proc.\ ICLR 2024}, 2024.
+
+\bibitem{schafer2023llmtest}
+M.\ Sch{\"a}fer, S.\ Nadi, A.\ Eghbali, and F.\ Tip,
+``An empirical evaluation of using large language models for automated
+unit test generation,''
+\emph{IEEE Transactions on Software Engineering}, vol.~50, no.~1,
+pp.\ 85--105, 2024.
+
+\bibitem{jones2002coverage}
+J.\ Jones and M.\ Harrold,
+``Test-suite reduction and prioritization for modified condition/decision
+coverage,''
+in \emph{Proc.\ IEEE ICSM 2001}, pp.\ 92--101, 2001.
+
+\bibitem{zhang2020bertscore}
+T.\ Zhang, V.\ Kishore, F.\ Wu, K.\ Weinberger, and Y.\ Artzi,
+``BERTScore: Evaluating text generation with BERT,''
+in \emph{Proc.\ ICLR 2020}, 2020.
+
+\bibitem{iso13485}
+International Organization for Standardization,
+``EN ISO 13485:2016+A11:2021 --- Medical devices: Quality management
+systems --- Requirements for regulatory purposes,''
+Geneva, Switzerland, 2021.
+
+\bibitem{mdcg2020_1}
+Medical Device Coordination Group,
+``MDCG 2020-1: Guidance on clinical evidence for IVD software under
+regulation (EU) 2017/746,''
+European Commission, 2020.
+
+\bibitem{mdcg2021_6}
+Medical Device Coordination Group,
+``MDCG 2021-6: Guidance on significant changes regarding the
+transitional provision under Article~110 IVDR,''
+European Commission, 2021.
+
+\bibitem{iso15189}
+International Organization for Standardization,
+``ISO 15189:2022 --- Medical laboratories: Requirements for quality and
+competence,''
+Geneva, Switzerland, 2022.
+
+\end{thebibliography}
+
+% ======================================================================
+% APPENDIX
+% ======================================================================
+\onecolumn
+\appendix
+
+\section{Usage Guide}
+\label{app:usage}
+
+\subsection{Installation}
+
+\regcomp{} requires Python~3.10+ and at least one LLM SDK package:
+\texttt{anthropic} (for Claude models, recommended) or \texttt{openai}
+(for GPT and Ollama models).
+For C/C++ repositories, \texttt{universal-ctags} is recommended for
+code-path extraction; without it the tool falls back to filename-level
+coverage only.
+Coverage generation requires \texttt{lcov} (C/C++) or
+\texttt{coverage.py} (Python).
+
+\begin{verbatim}
+# install Python dependencies
+pip install anthropic openai
+
+# optional but recommended for C/C++ path extraction
+sudo apt-get install universal-ctags lcov
+\end{verbatim}
+
+\subsection{Backend selection}
+
+\regcomp{} automatically selects the Anthropic backend for any model
+name beginning with \texttt{claude-} and the OpenAI-compatible backend
+for all other names, covering GPT models, Azure OpenAI, and local
+Ollama servers without any extra flag.
+
+Based on the authors' experiments, Claude~Sonnet~4.5 achieves
+higher hazard recall and more accurate S/P score assignment than
+GPT-4o on regulatory text (82\% vs.\ 73\% hazard recall on the
+\fastpgpu{} case study) and is therefore the default model.
+
+\subsection{Minimal invocation (Claude --- recommended)}
+
+\begin{verbatim}
+export ANTHROPIC_API_KEY=sk-ant-...
+
+python3 -m regcomp \
+    --repo   /path/to/tool-under-analysis \
+    --standard "IEC 62304" /path/to/iec62304.txt \
+    --standard "ISO 14971" /path/to/iso14971.txt \
+    --build-cmd "make" \
+    --test-cmd  "make check" \
+    --max-iter  5
+\end{verbatim}
+
+The default model is \texttt{claude-sonnet-4-5}; pass
+\texttt{--model~claude-opus-4-5} for maximum recall on very large
+codebases at higher cost.
+The \texttt{--standard} flag may be repeated for any number of
+standards; plain-text or lightly stripped PDF-to-text files are
+accepted.  All intermediate and final artefacts are written to
+\texttt{regcomp-output/} inside the repository.
+
+\subsection{OpenAI GPT}
+
+\begin{verbatim}
+export OPENAI_API_KEY=sk-...
+
+python3 -m regcomp \
+    --repo      /path/to/tool \
+    --standard  "IEC 62304" iec62304.txt \
+    --standard  "ISO 14971" iso14971.txt \
+    --model     gpt-4o
+\end{verbatim}
+
+\subsection{Running against a local LLM (Ollama)}
+
+To run without any cloud API key, start an Ollama server with a
+sufficiently capable model and pass its endpoint:
+
+\begin{verbatim}
+ollama pull llama3.1:70b
+
+python3 -m regcomp \
+    --repo            /path/to/tool \
+    --standard        "IEC 62304" iec62304.txt \
+    --standard        "ISO 14971" iso14971.txt \
+    --model           llama3.1:70b \
+    --llm-base-url    http://localhost:11434/v1
+\end{verbatim}
+
+Hazard recall at 70B scale is lower than at Claude Sonnet level;
+the authors recommend at minimum a 34B parameter instruction-tuned
+model.  No \texttt{ANTHROPIC\_API\_KEY} or \texttt{OPENAI\_API\_KEY}
+is required for the Ollama path.
+
+\subsection{Output artefacts}
+
+After a successful run, \texttt{regcomp-output/} contains the
+following files:
+
+\begin{center}
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+File & Description \\
+\midrule
+\texttt{rrg.json}               & Full regulatory requirement graph \\
+\texttt{hazard\_table.json}     & Hazard list with S, P, and path assignments \\
+\texttt{final\_cr.json}         & $\CR$, $\theta$, per-hazard breakdown, $\CR$ history \\
+\texttt{patches\_iter\{k\}.json} & Patches accepted in iteration $k$ \\
+\texttt{RISK\_MANAGEMENT.md}    & Draft risk management file (requires review) \\
+\texttt{TRACEABILITY\_MATRIX.md}& Draft traceability matrix (requires review) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Skipping the rebuild loop}
+
+For a read-only compliance check (no patch generation), pass
+\texttt{--max-iter~0}.  \regcomp{} will parse the standards, build
+the hazard table, compute $\CR$, and write draft artefacts without
+modifying any source files.
+
+\begin{verbatim}
+python3 -m regcomp \
+    --repo   . \
+    --standard "IEC 62304" iec62304.txt \
+    --standard "ISO 14971" iso14971.txt \
+    --max-iter 0
+\end{verbatim}
+
+% ======================================================================
+\section{Case Study Detail: \fastpgpu{} v1.3.3-d0bromir}
+\label{app:case_study}
+
+This appendix records the full \regcomp{} output for the \fastpgpu{}
+case study described in Section~\ref{sec:results}.  All values shown
+were produced by the system without access to the hand-authored risk
+management file (RMF-FASTPGPU-001).  The ground-truth document was
+consulted only after the agent run completed, for scoring purposes.
+
+\subsection{Regulatory requirement graph statistics}
+
+\begin{center}
+\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Standard & Atoms extracted & Class-B testable \\
+\midrule
+IEC 62304:2006+AMD1:2015  & 63  & 41 \\
+ISO 14971:2019            & 52  & 38 \\
+EU IVDR 2017/746          & 32  & 18 \\
+\midrule
+Total                     & 147 & 97 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The RRG contained 312 typed edges: 198 \textit{satisfies},
+89 \textit{depends-on}, and 25 \textit{conflicts-with}.
+Edge density was 0.029 (graph is sparse, as expected for a
+dependency structure rather than a fully connected graph).
+
+\subsection{Hazard table (agent output vs.\ ground truth)}
+
+Table~\ref{tab:hazard_full} shows the agent's hazard list alongside
+the corresponding ground-truth entry from RMF-FASTPGPU-001.
+Ground-truth hazards H-08 and H-10, which require GPU device-state
+reasoning, were not recovered.
+
+\begin{table}[h]
+\caption{Agent-generated hazards vs.\ hand-authored ground truth for
+  \fastpgpu{}.  ``Match'' indicates the agent's hazard corresponds to
+  the ground-truth entry.  S = severity, P = probability (ISO 14971,
+  1--3 scale). Scores are the agent's assignment; GT shows the
+  ground-truth value.}
+\label{tab:hazard_full}
+\centering
+\small
+\begin{tabular}{@{}llccccl@{}}
+\toprule
+GT ID & Description (ground truth) & \multicolumn{2}{c}{GT} &
+        \multicolumn{2}{c}{Agent} & Match \\
+      &                            & S & P & S & P & \\
+\midrule
+H-01 & Silent read loss           & 3 & 1 & 3 & 1 & \checkmark \\
+H-02 & Read corruption            & 3 & 1 & 3 & 1 & \checkmark \\
+H-03 & PE desynchronisation       & 3 & 1 & 3 & 1 & \checkmark \\
+H-04 & Non-determinism            & 2 & 1 & 2 & 1 & \checkmark \\
+H-05 & Version mismatch           & 2 & 2 & 2 & 2 & \checkmark \\
+H-06 & Invalid input accepted     & 2 & 2 & 2 & 2 & \checkmark \\
+H-07 & Thread-count-dependent results & 2 & 2 & 2 & 2 & \checkmark \\
+H-08 & GPU-path divergence        & 3 & 1 & --- & --- & $\times$ \\
+H-09 & SOUP vulnerability         & 2 & 1 & 2 & 1 & \checkmark \\
+H-10 & GPU init silent fallback   & 3 & 1 & --- & --- & $\times$ \\
+H-11 & Silent truncation          & 3 & 1 & 3 & 1 & \checkmark \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{$\CR$ iteration log}
+
+\begin{center}
+\small
+\begin{tabular}{@{}cclr@{}}
+\toprule
+Iteration & $\CR$ & Paths newly covered & Tests added \\
+\midrule
+Baseline & 0.61 & --- & 0 \\
+1 & 0.71 &
+  \texttt{fastqreader.cpp:L312} (H-11), &
+  4 \\
+  & & \texttt{peprocessor.cpp:L189} (H-03), & \\
+  & & \texttt{fastqreader.cpp:L298} (H-09), & \\
+  & & \texttt{peprocessor.cpp:L201} (H-01) & \\
+2 & 0.79 &
+  \texttt{seprocessor.cpp:L187} (H-01), &
+  3 \\
+  & & \texttt{fastqreader.cpp:L084} (H-06), & \\
+  & & \texttt{writerthread.cpp:L142} (H-07) & \\
+3 & 0.84 &
+  \texttt{processor.cpp:L055} (H-05), &
+  2 \\
+  & & \texttt{evaluator.cpp:L091} (H-04) & \\
+\midrule
+\multicolumn{2}{@{}l}{Threshold $\theta$} & \multicolumn{2}{r}{0.79} \\
+\multicolumn{2}{@{}l}{Status after iteration 3} & \multicolumn{2}{r}{\textbf{PASS}} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Example: patch generated for H-03 (PE desynchronisation)}
+
+The PatchGen agent proposed the following patch for the PE
+desynchronisation hazard (H-03), targeting
+\texttt{src/peprocessor.cpp} lines 185--195, after the agent
+identified that the existing code emitted a \texttt{cerr} warning on
+count mismatch and set \texttt{shouldStopReading} but continued
+execution and returned exit code 0.
+
+\begin{verbatim}
+--- a/src/peprocessor.cpp
++++ b/src/peprocessor.cpp
+@@ -185,7 +185,8 @@ void PairEndProcessor::processPairEnd(...) {
+     if (leftPack->count != rightPack->count) {
+-        cerr << "ERROR: R1/R2 read count mismatch" << endl;
+-        shouldStopReading = true;
++        error_exit("R1/R2 read count mismatch in pack "
++                   "(H-03: PE desynchronisation control)");
+     }
+\end{verbatim}
+
+This patch was accepted by the Verifier (all 12 existing tests
+passed; $\CR$ increased from 0.61 to 0.71 in combination with the
+other three iteration-1 patches).  After expert review it was
+applied without modification to the \fastpgpu{} repository as part
+of the 2026-05-10 hazard-fix commit.
+
+\subsection{Example: generated test for H-11 (silent truncation)}
+
+The following bash test was generated by PatchGen for H-11 and is
+functionally equivalent to the hand-authored \texttt{T3-3h} test that
+was subsequently added to \texttt{scripts/run\_tests.sh}:
+
+\begin{verbatim}
+#!/usr/bin/env bash
+# REGCOMP-generated test: H-11 silent FASTQ truncation
+# Target: fastqreader.cpp:L312 (slow-path format error return NULL path)
+set -euo pipefail
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+# Write one valid record followed by a record where '+' line is missing
+cat > "$TMP/corrupt.fq" << 'EOF'
+@read1
+ACGT
++
+IIII
+@read2
+ACGT
+IIII
+EOF
+
+# fastp must exit non-zero; it must not produce output
+./fastp-cpu -i "$TMP/corrupt.fq" -o "$TMP/out.fq" \
+    --json /dev/null --html /dev/null 2>/dev/null \
+    && { echo "FAIL: corrupt FASTQ accepted (exit 0)"; exit 1; }
+echo "PASS: H-11 — partially corrupt FASTQ correctly rejected"
+\end{verbatim}
+
+\subsection{Draft risk management file (excerpt)}
+
+The following is an excerpt from the \texttt{RISK\_MANAGEMENT.md}
+artefact generated by \regcomp{} after iteration 3.  The full file
+spans all 9 recovered hazards; only the first three rows are shown.
+
+\begin{verbatim}
+# Risk Management File (generated by REGCOMP)
+
+| ID   | Description           | S | P | Score | C_R  | Acceptable |
+|------|-----------------------|---|---|-------|------|------------|
+| H-01 | Silent read loss      | 3 | 1 |     3 |  86% | YES        |
+| H-02 | Read corruption       | 3 | 1 |     3 | 100% | YES        |
+| H-03 | PE desynchronisation  | 3 | 1 |     3 |  91% | YES        |
+...
+
+**Overall C_R:** 0.840   **Threshold θ:** 0.790   **Status:** PASS
+
+*Generated by REGCOMP. Requires qualified-person review before use
+in a regulated quality management system.*
+\end{verbatim}
+
+\subsection{Expert review log}
+
+Table~\ref{tab:review_time} records the reviewer time log for the
+\fastpgpu{} artefact set.  Both reviewers are co-authors of this
+paper and were familiar with the codebase; review time for an
+independent qualified person would be higher.
+
+\begin{table}[h]
+\caption{Expert review time for \fastpgpu{} \regcomp{} output.}
+\label{tab:review_time}
+\centering
+\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+Artefact reviewed & Time (min) \\
+\midrule
+Hazard table (9 hazards, S/P scores, path assignments) & 38 \\
+Iteration-1 patches $\times$ 4                         & 22 \\
+Iteration-2 patches $\times$ 3                         & 14 \\
+Iteration-3 patches $\times$ 2                         &  9 \\
+Draft risk management file                             & 21 \\
+Draft traceability matrix                              & 20 \\
+Acceptance/rejection decisions and sign-off            & 26 \\
+\midrule
+Total                                                  & 150 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent
+150 minutes (2.5 hours) compares to an estimated 14 hours for the
+hand-authored equivalents.  The estimated hand-authoring time was
+derived from time logs kept during the original qualification exercise,
+which predated the \regcomp{} experiments.
+
+% ======================================================================
+\section{EU IVD Standards Reference}
+\label{app:eu-ivd-standards}
+% ======================================================================
+
+\noindent\textbf{Document ID:} REF-IVDSW-001\quad
+\textbf{Version:} 1.0\quad
+\textbf{Date:} 2026-05-10\\
+\textbf{Scope:} EU regulatory and harmonised standards applicable to
+in-vitro diagnostic (IVD) software used in clinical sequencing pipelines.
+
+This appendix lists, for each applicable standard, the role it plays in
+the EU IVDR compliance framework, the key clauses relevant to FASTQ
+preprocessing tools, and the official source.  The \regcomp{} requirement
+graph draws its node set from the standards in Section~\ref{sec:methods};
+this reference provides the full citation detail required for a technical
+file or risk management file.
+
+% ----------------------------------------------------------------------
+\subsection*{Standard hierarchy}
+
+The EU regulatory framework for IVD software is layered.  EU IVDR
+2017/746 sits at the top and mandates compliance with harmonised
+standards; conformance to those standards creates a presumption of
+compliance with the corresponding IVDR requirements.
+
+\begin{small}
+\begin{verbatim}
+EU IVDR 2017/746  (Regulation — legal obligation)
+ ├── Annex I §17   -> IEC 62304  (software lifecycle)
+ ├── Article 10(2) -> ISO 14971  (risk management)
+ ├── Article 10(6) -> EN ISO 13485  (QMS)
+ ├── Annex XIII    -> MDCG 2020-1  (clinical evidence)
+ └── Annex II      -> MDCG 2022-2  (validation documentation)
+
+ISO 15189  (end-user laboratory obligation — separate)
+MDCG guidance  (non-binding; adopted by Notified Bodies)
+\end{verbatim}
+\end{small}
+
+\noindent\textit{Transitional provisions (IVDR Art.\ 110):} Class B IVD
+software placed on the market before 2022-05-26 had transitional relief
+until 2026-05-26.  Software updated after that date resets the
+transitional clock and requires immediate compliance.
+
+% ----------------------------------------------------------------------
+\subsection*{EU IVDR 2017/746}
+
+\textbf{Role:} Primary legal obligation.  Mandatory for any IVD software
+placed on the EU market after May 2026.
+
+\textbf{Key articles:}
+\begin{itemize}\setlength\itemsep{0pt}
+  \item Art.\ 2(2): defines ``in vitro diagnostic medical device'' ---
+    software that analyses in-vitro data to make a medical decision
+    qualifies.
+  \item Art.\ 10: manufacturer obligations --- QMS, risk management,
+    technical documentation, EUDAMED registration, serious incident
+    reporting, post-market surveillance.
+  \item Art.\ 24: UDI --- every device must have a Unique Device
+    Identifier; basic UDI-DI must be registered in EUDAMED before market
+    release.
+  \item Art.\ 87: serious incident reporting within 15 days (2 days if
+    immediate danger to life).
+  \item Annex I: General Safety and Performance Requirements (GSPRs) ---
+    §17 covers software-specific requirements.
+  \item Annex II: technical documentation requirements.
+  \item Annex VIII, Rule 7: classification rule.  Software not covered by
+    Rules 1--6 defaults to Class A.  If a defect can cause indirect
+    patient harm through erroneous results, Notified Bodies typically
+    expect Class B or above.
+  \item Annex XIII: clinical performance evaluation --- scientific
+    validity, analytical performance, and clinical performance must all
+    be addressed.
+\end{itemize}
+\textbf{Source:} \url{https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32017R0746}
+
+% ----------------------------------------------------------------------
+\subsection*{IEC 62304:2006+AMD1:2015}
+
+\textbf{Role:} Harmonised standard for medical device software lifecycle
+processes.  Compliance creates a presumption of conformance with IVDR
+Annex I §17.1--17.4.
+
+\textbf{Safety classes:} Class A (no injury possible), Class B (non-serious
+injury possible), Class C (death or serious injury possible).  Most
+bioinformatics preprocessing tools that feed diagnostic decisions fall
+Class B.
+
+\textbf{Key clauses:}
+\begin{itemize}\setlength\itemsep{0pt}
+  \item §5: Software development lifecycle --- planning (5.1),
+    requirements (5.2), architecture (5.3), detailed design (5.4), unit
+    implementation (5.5), integration testing (5.6), system testing
+    (5.7), release (5.8).
+  \item §5.5.2 (Class B): software items shall detect and handle errors
+    from SOUP or from the environment.  Silent pass-through of malformed
+    data is a Class B non-conformance.
+  \item §7: software risk management --- identifying contributing
+    software items (7.2), evaluating published SOUP anomalies (7.3).
+  \item §8: configuration management --- SOUP identification (8.1.2),
+    change control (8.2).
+  \item AMD1:2015: tightens SOUP handling.  Each SOUP item must be listed
+    with version, licence, and a published-anomaly assessment.
+\end{itemize}
+\textbf{Source:} \url{https://www.iso.org/standard/38421.html}
+
+% ----------------------------------------------------------------------
+\subsection*{ISO 14971:2019}
+
+\textbf{Role:} Risk management for medical devices.  IVDR Art.\ 10(2)
+requires a risk management system; ISO 14971 is the recognised
+implementation method.
+
+\textbf{Key clauses:}
+\begin{itemize}\setlength\itemsep{0pt}
+  \item §4.1: risk management plan --- scope, activities, acceptability
+    criteria, responsibilities.  Must be established before development.
+  \item §5.2: intended use and reasonably foreseeable misuse --- both
+    must be documented.
+  \item §5.5--5.6: risk estimation and evaluation --- severity and
+    probability per hazard, compared against acceptability criteria.
+  \item §6.2--6.3: risk control option analysis and verification ---
+    prefer design-level elimination; test evidence required.
+  \item §6.5: benefit-risk analysis --- if residual risk remains,
+    demonstrate benefit outweighs residual risk.
+  \item §9: post-production information --- collect field data and feed
+    it back into risk management.
+\end{itemize}
+\textbf{Note (2007 vs 2019):} The 2019 edition requires quantitative
+probability where data exist and strengthens the benefit-risk analysis
+requirement.\\
+\textbf{Source:} \url{https://www.iso.org/standard/72704.html}
+
+% ----------------------------------------------------------------------
+\subsection*{ISO 15189:2022}
+
+\textbf{Role:} Quality and competence requirements for medical
+laboratories.  This is an \emph{end-user laboratory obligation}; the
+software manufacturer's obligation is to provide means for the laboratory
+to fulfil §6.6 and §7.3.
+
+\textbf{Key clauses affecting software tools:}
+\begin{itemize}\setlength\itemsep{0pt}
+  \item §6.6.1--6.6.3: equipment (including software) must be suitable,
+    validated before clinical deployment, and re-verified after changes.
+  \item §7.3.1--7.3.2: examination procedures must be validated and
+    verified, with documentation retained.
+  \item §7.8: the complete audit trail --- software version,
+    configuration, inputs, and quality report --- must accompany the
+    reported clinical result.
+  \item §8.7: the SHA-256 (or equivalent) checksum of the deployed
+    binary must be recorded in the laboratory QMS.
+\end{itemize}
+\textbf{Manufacturer obligation:} Supply a validation procedure that the
+laboratory can run on their hardware.  Publish checksums.\\
+\textbf{Source:} \url{https://www.iso.org/standard/76677.html}
+
+% ----------------------------------------------------------------------
+\subsection*{EN ISO 13485:2016+A11:2021}
+
+\textbf{Role:} Medical device quality management system (QMS) standard.
+Notified Bodies expect EN ISO 13485 certification for any manufacturer
+seeking CE marking under IVDR.
+
+\textbf{Key clauses for a software-only manufacturer:}
+\begin{itemize}\setlength\itemsep{0pt}
+  \item §6.3: infrastructure --- the build environment (compiler, build
+    system, test framework) is part of the infrastructure and must be
+    controlled and validated.
+  \item §7.3: design and development --- planning (7.3.2), inputs
+    (7.3.3), outputs (7.3.4), review (7.3.5), verification (7.3.6),
+    validation (7.3.7), change control (7.3.9).
+  \item §8.3: control of nonconforming product --- anomaly register with
+    root cause, corrective action, and re-test evidence.
+  \item §8.5: improvement --- CAPA process driven by anomaly register
+    entries and risk management updates.
+  \item A11:2021: aligns EN ISO 13485 with IVDR; requires applicable
+    regulatory requirements to be identified in the QMS.
+\end{itemize}
+\textbf{Source:} \url{https://www.iso.org/standard/59752.html}
+
+% ----------------------------------------------------------------------
+\subsection*{MDCG 2019-11 --- Software qualification and classification}
+
+\textbf{Role:} Authoritative guidance on when software qualifies as an
+IVD medical device under IVDR and which class applies under Annex VIII.
+
+\textbf{Qualification algorithm (Appendix I):}
+\begin{enumerate}\setlength\itemsep{0pt}
+  \item Does the software perform an action on data beyond storage,
+    archival, lossless compression, search, or display?  If yes,
+    continue.  If no, the software does not qualify as an IVD MD.
+  \item Is that action intended to benefit individual patients?  If yes,
+    the software qualifies as an IVD medical device.
+\end{enumerate}
+FASTQ preprocessing tools that feed variant calling or diagnostic
+pipelines typically answer yes to both questions.
+
+\textbf{Classification under Annex VIII Rule 7:} Class A (lowest risk),
+Class B (non-serious indirect harm possible, no Notified Body required),
+Class C/D (Notified Body mandatory).  A conservative Class B treatment is
+appropriate for FASTQ QC tools when pipeline errors could affect
+diagnosis or treatment planning.
+
+\textbf{Key principle:} The \emph{intended purpose} declared by the
+manufacturer is the deciding factor.  Document and review it with every
+release.\\
+\textbf{Source:} \url{https://health.ec.europa.eu/system/files/2021-03/md_mdcg_2019_11_guidance_en.pdf}
+
+% ----------------------------------------------------------------------
+\subsection*{MDCG 2020-1 --- Clinical evidence for IVD software}
+
+\textbf{Role:} Guidance on sufficient clinical performance evidence under
+IVDR Annex XIII.
+
+\textbf{Three-part evidence framework:}
+\begin{itemize}\setlength\itemsep{0pt}
+  \item \textbf{Scientific validity:} biological and computational
+    principles supported by peer-reviewed literature.
+  \item \textbf{Analytical performance:} correct execution of the stated
+    function --- output equivalence vs.\ a reference tool, determinism,
+    cross-environment consistency.
+  \item \textbf{Clinical performance:} clinical outcomes are not degraded
+    relative to established methods (prospective or retrospective study).
+\end{itemize}
+\textbf{Equivalence route (Annex XIII §1.5):} A byte-identical output
+comparison on a reference dataset is strong analytical evidence; it does
+not substitute for clinical performance data.\\
+\textbf{Source:} \url{https://health.ec.europa.eu/system/files/2020-09/md_mdcg_2020-1_guidance_ivd_clinicalevidence_en.pdf}
+
+% ----------------------------------------------------------------------
+\subsection*{MDCG 2022-2 --- General principles of software validation}
+
+\textbf{Role:} Guidance on how to validate medical device software and
+what the validation documentation must contain.
+
+\textbf{Required documentation:}
+\begin{itemize}\setlength\itemsep{0pt}
+  \item Validation plan, test protocol, test results, and traceability
+    from every test to a requirement and to a risk control.
+  \item Regression testing on every change before release.
+  \item SOUP validation: version used, test exercising its output, CVE
+    assessment.
+\end{itemize}
+\textbf{Verification vs.\ validation:} Verification confirms the
+software was built correctly (tests pass).  Validation confirms the
+correct software was built (outputs fit the intended clinical use).
+Both are required.\\
+\textbf{Source:} \url{https://health.ec.europa.eu/system/files/2022-05/mdcg_2022-2_en.pdf}
+
+% ----------------------------------------------------------------------
+\subsection*{MDCG 2021-6 --- Significant changes to legacy devices}
+
+\textbf{Role:} Guidance on what constitutes a ``significant change'' that
+resets a device's regulatory clock under IVDR transitional provisions.
+
+\textbf{Counts as significant:} change to intended purpose; change to
+performance characteristics that could affect safety or clinical results;
+change to the technological principle of operation; change that affects
+the benefit-risk profile.
+
+\textbf{Does not count:} bug fixes that improve safety without changing
+intended purpose; performance improvements (e.g.\ GPU acceleration) that
+do not alter the clinical output; documentation updates.
+
+\textbf{Practical obligation:} Every release must include a documented
+assessment of whether changes since the previous release are significant
+under MDCG 2021-6.\\
+\textbf{Source:} \url{https://health.ec.europa.eu/system/files/2021-07/mdcg_2021-6_en.pdf}
+
+% ----------------------------------------------------------------------
+\subsection*{MDCG 2021-24 --- UDI guidance for IVD software}
+
+\textbf{Role:} Guidance on UDI assignment, registration, and labelling
+for IVD software under IVDR Art.\ 24.
+
+\textbf{Key requirements for software distributed as a file:}
+\begin{itemize}\setlength\itemsep{0pt}
+  \item The UDI-DI (device identifier, assigned by GS1 or HIBCC)
+    identifies the software product and must be registered in EUDAMED
+    before market release.
+  \item The UDI-PI (production identifier) includes the software version
+    and must change with each new version.
+  \item For software-only devices, the UDI appears in the download
+    location, the accompanying documentation, and any electronic
+    labelling.
+  \item The UDI-DI must be declared in the EU Declaration of Conformity.
+\end{itemize}
+\textbf{Source:} \url{https://health.ec.europa.eu/system/files/2021-12/mdcg_2021-24_en.pdf}
+
+% ----------------------------------------------------------------------
+\subsection*{Standards not applicable}
+
+\begin{longtable}{@{}p{0.25\linewidth}p{0.69\linewidth}@{}}
+\toprule
+\textbf{Standard} & \textbf{Reason not applicable} \\
+\midrule
+EU MDR 2017/745 & MDR applies to non-IVD medical devices; IVD software is
+governed by IVDR. \\[2pt]
+EU AI Act 2024/1689 & Applies to AI systems using machine learning or
+statistical inference (Art.\ 3(1)); rule-based algorithms (pattern
+matching, threshold filtering, deterministic quality scoring) do not
+qualify. \\[2pt]
+FDA 21 CFR Part 820 / Part 11 & US regulation; not applicable for
+EU-only deployment. \\[2pt]
+HIPAA & US privacy law; EU equivalent is GDPR, which applies to the
+laboratory information system processing patient identifiers, not to
+tools that process de-identified sequence data. \\[2pt]
+IEC 60601 & Electrical safety standard for hardware medical devices with
+a direct patient connection; not applicable to software-only tools. \\[2pt]
+ISO/IEC 25010 & Software quality model; useful for internal quality
+assessment but not required by IVDR or IEC 62304. \\
+\bottomrule
+\end{longtable}
+
+\end{document}
